@@ -6,6 +6,42 @@
 # --------------------------------------------------------
 import numpy as np
 import torch
+import os
+
+def make_pairs_retrieval(sfm_pairs, images_path, filelist, imgs, prefilter=None, symmetrize=True):
+    pairs = []
+    with open(sfm_pairs) as f:
+        im_pairs = [l.split() for l in f.readlines()]
+    for pair in im_pairs:
+        im1, im2 = pair
+        im1_path = os.path.join(images_path, os.path.basename(im1))
+        im2_path = os.path.join(images_path, os.path.basename(im2))
+        # search in filelist
+        if im1_path in filelist:
+            idx1 = filelist.index(im1_path)
+            idx2 = filelist.index(im2_path)
+        else:
+            idx1 = filelist.index('/'+im1)
+            idx2 = filelist.index('/'+im2)
+        # idx1 = filelist.index(im1)
+        # idx2 = filelist.index(im2)
+        pairs.append((imgs[idx1], imgs[idx2]))
+    if symmetrize:
+        # pairs += [(img2, img1) for img1, img2 in pairs]
+        new_pairs = []
+        for img1, img2 in pairs:
+            # if (img2, img1) not in pairs:
+            if not any(torch.equal(img2['img'], im1['img']) and torch.equal(img1['img'], im2['img']) for im1, im2 in pairs):
+                new_pairs.append((img2, img1))
+        pairs += new_pairs
+
+    # now, remove edges
+    if isinstance(prefilter, str) and prefilter.startswith('seq'):
+        pairs = filter_pairs_seq(pairs, int(prefilter[3:]))
+
+    if isinstance(prefilter, str) and prefilter.startswith('cyc'):
+        pairs = filter_pairs_seq(pairs, int(prefilter[3:]), cyclic=True)
+    return pairs
 
 
 def make_pairs(imgs, scene_graph='complete', prefilter=None, symmetrize=True):

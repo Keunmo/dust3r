@@ -6,8 +6,11 @@
 # --------------------------------------------------------
 import os
 import torch
+import subprocess
 import numpy as np
 import PIL.Image
+from glob import glob
+from pathlib import Path
 from PIL.ImageOps import exif_transpose
 import torchvision.transforms as tvf
 os.environ["OPENCV_IO_ENABLE_OPENEXR"] = "1"
@@ -60,6 +63,63 @@ def rgb(ftensor, true_shape=None):
     return img.clip(min=0, max=1)
 
 
+def extract_frames_from_video(video_path: Path, images_dir: Path):
+    # assert images_dir.exists()
+    if not images_dir.exists():
+        images_dir.mkdir(parents=True)
+    # video_path = input_dir / 'images.mp4'
+
+    # Extract frames.
+    frames_format = 'out-%012d.jpg'
+    cmd = [
+        'ffmpeg',
+        '-hide_banner', '-loglevel', 'warning', '-nostats',
+        '-i', video_path.as_posix(),
+        '-vsync', '0',
+        '-qmin', '1',
+        '-q:v', '1',
+        (images_dir / frames_format).as_posix(),
+    ]
+    subprocess.run(cmd, check=True)
+
+    # Extract timestamps.
+    cmd = [
+        'ffprobe',
+        '-hide_banner', '-loglevel', 'warning',
+        '-f', 'lavfi',
+        '-i', f'movie={video_path.as_posix()}',
+        '-show_entries', 'frame=pkt_pts',
+        '-of', 'csv=p=0',
+    ]
+    result = subprocess.run(cmd,
+                            check=True,
+                            capture_output=True,
+                            text=True)
+    # Convert list of newline separated chars to list of strings.
+    timestamps = ''.join(result.stdout).split()
+
+    # Extract time origin (timestamp of the first pose).
+    # poses = read_csv(input_dir / 'poses.txt')
+    # assert len(poses) == len(timestamps)
+    # time_origin = int(poses[0][0])
+
+    # Rename all image data.
+    for idx, timestamp in enumerate(timestamps):
+        image_path = images_dir / (frames_format % (idx + 1))
+        output_path = images_dir / (str(int(timestamp)) + '.jpg')
+        image_path.rename(output_path)
+
+
+def sampler(images_dir: Path, vid_path: Path, interval: int):
+    images_list = list(images_dir.iterdir())
+    images_list.sort()
+    images_list.remove(vid_path)
+    for idx, image_path in enumerate(images_list):
+        if idx % interval != 0:
+            os.remove(image_path)
+
+
+
 def _resize_pil_image(img, long_edge_size):
     S = max(img.size)
     if S > long_edge_size:
@@ -70,19 +130,35 @@ def _resize_pil_image(img, long_edge_size):
     return img.resize(new_size, interp)
 
 
-def load_images(folder_or_list, size, square_ok=False, verbose=True):
+def load_images(folder_or_list, size, square_ok=False, verbose=True, interval=30):
     """ open and convert all images in a list or folder to proper input format for DUSt3R
     """
     if isinstance(folder_or_list, str):
         if verbose:
             print(f'>> Loading images from {folder_or_list}')
         root, folder_content = folder_or_list, sorted(os.listdir(folder_or_list))
+        # detect video file in folder_content
+        if len(folder_content) == 1 and folder_content[0].lower().endswith(('.mp4', '.avi', '.mov')):
+            if verbose:
+                print(f'>> Detected video file {folder_content[0]}, extracting frames')
+            extract_frames_from_video(Path(os.path.join(root, folder_content[0])), root)
+            sampler(Path(root), Path(os.path.join(root, folder_content[0])), interval)
+            folder_content = glob(os.path.join(root, '*.jpg'))
+            folder_content.sort()
 
     elif isinstance(folder_or_list, list):
         if verbose:
             print(f'>> Loading a list of {len(folder_or_list)} images')
         root, folder_content = '', folder_or_list
-
+        # detect video file in folder_content
+        if len(folder_content) == 1 and folder_content[0].lower().endswith(('.mp4', '.avi', '.mov')):
+            if verbose:
+                print(f'>> Detected video file {folder_content[0]}, extracting frames')
+            root = os.path.dirname(folder_content[0])
+            extract_frames_from_video(Path(os.path.join(root, folder_content[0])), Path(root))
+            sampler(Path(root), Path(os.path.join(root, folder_content[0])), interval)
+            folder_content = glob(os.path.join(root, '*.jpg'))
+            folder_content.sort()
     else:
         raise ValueError(f'bad {folder_or_list=} ({type(folder_or_list)})')
 
@@ -91,6 +167,10 @@ def load_images(folder_or_list, size, square_ok=False, verbose=True):
         supported_images_extensions += ['.heic', '.heif']
     supported_images_extensions = tuple(supported_images_extensions)
 
+    # resized dir
+    # resized_dir = os.path.join(image_dir, os.pardir, 'images_resized')
+    # if not os.path.exists(resized_dir):
+    #     os.makedirs(resized_dir)
     imgs = []
     for path in folder_content:
         if not path.lower().endswith(supported_images_extensions):
@@ -113,12 +193,13 @@ def load_images(folder_or_list, size, square_ok=False, verbose=True):
             if not (square_ok) and W == H:
                 halfh = 3*halfw/4
             img = img.crop((cx-halfw, cy-halfh, cx+halfw, cy+halfh))
-
         W2, H2 = img.size
         if verbose:
             print(f' - adding {path} with resolution {W1}x{H1} --> {W2}x{H2}')
+        # save resized img
+        # img.save(os.path.join(resized_dir, os.path.basename(path)))
         imgs.append(dict(img=ImgNorm(img)[None], true_shape=np.int32(
-            [img.size[::-1]]), idx=len(imgs), instance=str(len(imgs))))
+            [img.size[::-1]]), orig_shape=np.int32([[H1, W1]]), idx=len(imgs), instance=str(len(imgs)), impath=path))
 
     assert imgs, 'no images foud at '+root
     if verbose:
